@@ -44,14 +44,14 @@
   </div>
 </div>
 <div id="app">
-  <div id="bar"><div style="float:left"><button id="setpw">קביעת סיסמה</button></div><div id="run"></div><label id="lowbox" style="display:none"><input type="checkbox" id="showLow"> הצג צמודי קרקע</label> <span id="hiddenCount"></span><div class="legend" id="legend"></div><div id="note" style="color:var(--muted)"></div>
+  <div id="bar"><div style="float:left"><button id="setpw">קביעת סיסמה</button></div><div id="run"></div><label id="lowbox" style="display:none"><input type="checkbox" id="showLow"> הצג צמודי קרקע</label> <label id="polbox" style="display:none"><input type="checkbox" id="onlyPol"> רק בתחום מדיניות</label> <span id="hiddenCount"></span><div class="legend" id="legend"></div><div id="note" style="color:var(--muted)"></div>
     </div>
   <div id="map"></div>
   <div id="table"></div>
 </div>
 <script>
 const sb = supabase.createClient("https://dqiivguyusktueioigpc.supabase.co", "sb_publishable_98oew8OXAF5ZoGVGmpAYfA_CJGe4nW3");
-const NOTE = "פער ידוע: תכניות לפני שלב קיום תנאי סף, חתימות בלי תכנית, ותכניות ישנות שלא הוכרזו אינן במקורות. נבדקות בשטח. מתחמים בשלב גישוש, לפני תכנית, לא מופיעים במקורות. הם נתפסים רק בבדיקת הכפילות מול מה שבטיפולנו ובשטח. בנייה חדשה בהיתר, בלי תכנית חדשה, לא מזוהה כבנייה חדשה במקורות, ותכניות שאושרו לפני 9.2014 לא מופיעות בשכבת התכניות. נבדקים בשטח ובתצלום האוויר.";
+const NOTE = "פער ידוע: תכניות לפני שלב קיום תנאי סף, חתימות בלי תכנית, ותכניות ישנות שלא הוכרזו אינן במקורות. נבדקות בשטח. מתחמים בשלב גישוש, לפני תכנית, לא מופיעים במקורות. הם נתפסים רק בבדיקת הכפילות מול מה שבטיפולנו ובשטח. בנייה חדשה בהיתר, בלי תכנית חדשה, לא מזוהה כבנייה חדשה במקורות, ותכניות שאושרו לפני 9.2014 לא מופיעות בשכבת התכניות. נבדקים בשטח ובתצלום האוויר. גובה מותר: לפי טבלאות כרטיסיות הבלוק במסמך המדיניות של לב העיר (אושר 6.6.2023); \"בפועל\" הוא קומה נוספת, הנחה. חלקות מהכרטיסיות עם מספר שחסר בשכבת החלקות לא שויכו. \"פעילות יזמית ידועה\": הסימון עוד לא קיים.";
 const COLORS = {"תפוסה":"#d62728","לבדיקה":"#ff9f1c","שימור":"#8c564b","התחדשות נקודתית":"#9467bd","פנויה":"#2ca02c"};
 document.getElementById("go").onclick = async () => {
   const { error } = await sb.auth.signInWithPassword({ email: email.value, password: pw.value });
@@ -106,14 +106,19 @@ async function start() {
   }
   const map = L.map("map").setView([32.145, 34.84], 14);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "OpenStreetMap" }).addTo(map);
-  const clusters = await pageAll("clusters", "cluster_id,area_dunam,apartments_est,flags,parcel_keys,addresses,n_addresses,geom_wgs84", r.run_id);
+  const clusters = await pageAll("clusters", "cluster_id,area_dunam,apartments_est,flags,parcel_keys,addresses,n_addresses,policy_status,policy_share_area,allowed_floors_max,allowed_floors_practical_max,allowed_floors_weighted,high_share_area,low4_share_apts,existing_floors_max,bonanza,policy_rank,policy_parcels,geom_wgs84", r.run_id);
+  // מיון ברירת המחדל לפי הדירוג (הוחלט 23.11); ריצה ישנה בלי דירוג: לפי מזהה המקבץ
+  clusters.sort((a, b) => (a.policy_rank ?? 1e9) - (b.policy_rank ?? 1e9) || a.cluster_id.localeCompare(b.cluster_id));
   const clusterOf = {};
   for (const c of clusters) for (const k of c.parcel_keys) clusterOf[k] = c;
   const target = wantC ? clusters.find(c => c.cluster_id === wantC) : null;
   // מתג "הצג צמודי קרקע", כבוי כברירת מחדל. קישור ישיר למקבץ מוסתר מדליק אותו.
   let showLow = !!(target && isLow(target));
   showLow_el().checked = showLow; lowbox.style.display = "inline";
-  const isHidden = c => !showLow && isLow(c);
+  // מתג "רק בתחום מדיניות", כבוי כברירת מחדל. קישור ישיר למקבץ מחוץ למדיניות משאיר אותו כבוי.
+  let onlyPol = false;
+  document.getElementById("onlyPol").checked = false; polbox.style.display = "inline";
+  const isHidden = c => (!showLow && isLow(c)) || (onlyPol && !inPolicy(c));
   // מקבצים קודם. חלקות רק מהגדלה 16 ומעלה (מדידה 18.11: שליפת החלקות 8.4 שניות). בלי הסיבות: נשלפות בלחיצה.
   const parcelLayer = L.geoJSON(null, {
     style: f => ({ color: COLORS[f.properties.grp], weight: 1, fillOpacity: 0.35 }),
@@ -143,7 +148,7 @@ async function start() {
   map.on("zoomend", loadParcels);
   const byId = {};
   const clusterLayer = L.geoJSON(null, {
-    style: { color: "#0057b8", weight: 3, fill: false },
+    style: f => f.properties.bonanza ? { color: "#e69500", weight: 5, fill: false } : { color: "#0057b8", weight: 3, fill: false },
     onEachFeature: (f, l) => { byId[f.properties.cluster_id] = l; l.bindPopup(clusterPopup(f.properties, r, l.getBounds().getCenter())); }
   }).addTo(map);
   function draw() {
@@ -158,6 +163,7 @@ async function start() {
   }
   draw();
   showLow_el().onchange = () => { showLow = showLow_el().checked; draw(); };
+  document.getElementById("onlyPol").onchange = () => { onlyPol = document.getElementById("onlyPol").checked; draw(); };
   if (wantC) {
     const l = byId[wantC];
     if (!l) { hint.textContent = `המקבץ ${wantC} לא נמצא בריצה ${r.run_id}.`; }
@@ -171,6 +177,17 @@ async function start() {
 window.addEventListener("hashchange", () => location.reload());
 const LOW = "צמודי קרקע";
 function isLow(c) { return (c.flags || []).includes(LOW); }
+const OUT_POL = "מחוץ למדיניות";
+function inPolicy(c) { return c.policy_status && c.policy_status !== OUT_POL; }
+const pct = v => v == null ? "" : `${Math.round(v * 100)}%`;
+function policyLine(c) {
+  if (!c.policy_status) return "מדיניות: אין נתון בריצה הזו";
+  if (!inPolicy(c)) return "מחוץ למדיניות";
+  const fl = c.allowed_floors_max == null ? "גובה לא ידוע" :
+    `גובה מותר עד ${c.allowed_floors_max} קומות (בפועל ${c.allowed_floors_practical_max}, הנחה), משוקלל ${c.allowed_floors_weighted}`;
+  return `${c.bonanza ? "<b>בוננזה</b>. " : ""}${esc(c.policy_status)} (${pct(c.policy_share_area)} מהשטח). ${esc(fl)}. ` +
+    `${pct(c.high_share_area)} מהשטח ב14 קומות ומעלה; ${pct(c.low4_share_apts)} מהדירות בבניינים עד 4 קומות; קיים עד ${c.existing_floors_max} קומות. דירוג ${c.policy_rank}`;
+}
 function showLow_el() { return document.getElementById("showLow"); }
 // קישור לדף החלקה הציבורי של העירייה, באותה תבנית של השדה buildingFiles בשכבה RH_Tichnun/0 (הוחלט 20.11).
 // קישור בלבד: המפה לא שולפת ממנו ולא פונה לשרת. רק המשתמש פותח אותו.
@@ -185,6 +202,7 @@ function clusterPopup(c, r, center) {
   // קישור בלבד לתצלום אוויר (הוחלט 20.11): בלי שליפה מהשירות
   const aerial = center ? aerialLink(center) : null;
   return `<b>${esc(c.cluster_id)}</b><br>${c.area_dunam} דונם, ${c.apartments_est} דירות (אומדן, הנחה)` +
+    `<br>${policyLine(c)}` +
     `<br>${fl ? "סימונים: " + esc(fl) : "בלי סימונים"}` +
     `<br><b>כתובות (${ad.length}):</b> ${ad.length ? esc(ad.join(", ")) : "אין"}` +
     `<br><small>חלקות: ${c.parcel_keys.map(k => `${esc(k)} (<a href="${esc(parcelLink(k))}" target="_blank" rel="noopener noreferrer">דף חלקה</a>)`).join(", ")}</small>` +
@@ -216,6 +234,9 @@ function parcelPopup(p, x, c, r, center) {
     for (const it of items) lines.push(esc(reasonLine(g, it)));
   }
   for (const it of (reasons["מידע"] || [])) lines.push(`<i>${esc(it["שורה"] || it["סיבה"])}</i>`);
+  const pp = c && c.policy_parcels && c.policy_parcels[p.parcel_key];
+  if (pp) lines.push(`מדיניות: ${pp["קומות"] == null ? "בלי בינוי (הקצאה)" : `עד ${pp["קומות"]} קומות (בפועל ${pp["בפועל"]}, הנחה)`}, בלוק ${esc(pp["בלוק"])}${pp["שיוך"] !== "טוב" ? `, שיוך ${esc(pp["שיוך"])}` : ""}`);
+  else if (c && c.policy_status) lines.push("לא בטבלאות המדיניות");
   if (c) {
     const fl = (c.flags || []).join(", ");
     lines.push(`<b>מקבץ ${esc(c.cluster_id)}</b>: ${c.area_dunam} דונם, ${c.apartments_est} דירות (אומדן, הנחה)${fl ? ", " + esc(fl) : ""}`);
@@ -224,15 +245,21 @@ function parcelPopup(p, x, c, r, center) {
   if (center) lines.push(`<a href="${esc(aerialLink(center))}" target="_blank" rel="noopener noreferrer">תצלום אוויר</a>`);
   return lines.join("<br>");
 }
-const COLS = [["cluster_id","מקבץ"],["area_dunam","שטח (דונם)"],["apartments_est","דירות (אומדן)"],["flags","סימונים"],["n_addresses","מספר כתובות"],["addresses","כתובות"],["parcel_keys","גוש-חלקה"]];
+const COLS = [["policy_rank","דירוג"],["cluster_id","מקבץ"],["bonanza","בוננזה"],["policy_status","מדיניות"],["allowed_floors_max","גובה מותר"],["allowed_floors_practical_max","בפועל (הנחה)"],["high_share_area","חלק ב14 ומעלה"],["low4_share_apts","דירות עד 4 קומות"],["area_dunam","שטח (דונם)"],["apartments_est","דירות (אומדן)"],["flags","סימונים"],["n_addresses","מספר כתובות"],["addresses","כתובות"],["parcel_keys","גוש-חלקה"]];
 function renderTable(cs, r, hidden) {
-  const rows = cs.map(c => "<tr>" + COLS.map(([k]) => `<td>${esc(Array.isArray(c[k]) ? c[k].join(", ") : c[k])}</td>`).join("") + "</tr>").join("");
-  const h = hidden ? ` מוסתרים: ${hidden} ("צמודי קרקע"). הקובץ להורדה כולל את כולם.` : "";
+  const rows = cs.map(c => "<tr>" + COLS.map(([k]) => `<td>${esc(cell(c, k))}</td>`).join("") + "</tr>").join("");
+  const h = hidden ? ` מוסתרים: ${hidden} ("צמודי קרקע" או מחוץ למדיניות, לפי המתגים). הקובץ להורדה כולל את כולם.` : "";
   table.innerHTML = `<p>${cs.length} מקבצים.${h} גודל דירה טיפוסי הוא הנחה. ${esc(NOTE)}</p><table><thead><tr>${COLS.map(c => `<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+function cell(c, k) {
+  const v = c[k];
+  if (k === "bonanza") return v ? "כן" : "";
+  if (k === "high_share_area" || k === "low4_share_apts") return pct(v);
+  return Array.isArray(v) ? v.join(", ") : v;
 }
 function downloadCsv(cs, r) {
   const q = v => '"' + String(Array.isArray(v) ? v.join("; ") : (v ?? "")).replace(/"/g, '""') + '"';
-  const csv = "\ufeff" + ["# " + NOTE, COLS.map(c => q(c[1])).join(","), ...cs.map(c => COLS.map(([k]) => q(c[k])).join(","))].join("\n");
+  const csv = "\ufeff" + ["# " + NOTE, COLS.map(c => q(c[1])).join(","), ...cs.map(c => COLS.map(([k]) => q(cell(c, k))).join(","))].join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   a.download = `clusters_${r.run_id}.csv`; a.click();
